@@ -63,7 +63,8 @@ exojac test
 exojac build
 ```
 
-The gate drives the built server over HTTP, on a Mac:
+The gate drives the built server over HTTP. On Linux the names end in `linux-x86_64` or
+`linux-aarch64`:
 
 ```bash
 dist/gate-macos-aarch64 dist/sandjac-macos-aarch64
