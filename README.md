@@ -3,8 +3,8 @@
 An open-source sandbox host for running untrusted code, such as AI coding agents, written in
 [Jac](https://www.jaseci.org/) with [exojac](https://github.com/exojac/exojac).
 
-> **Status: design stage.** Nothing here runs a sandbox yet. Start with the
-> [design](docs/DESIGN.md).
+> **Status: early.** The API, the records and a fake driver for tests work. Nothing here isolates
+> code yet: the Docker driver comes next. Start with the [design](docs/DESIGN.md).
 
 ## What it will do
 
@@ -24,13 +24,49 @@ An open-source sandbox host for running untrusted code, such as AI coding agents
 | v0.4 | The Firecracker driver |
 | v0.5 | Pause, resume and fast starts |
 
-## Develop
+## Try it
 
-Install [exojac](https://github.com/exojac/exojac), then:
+The fake driver runs commands as plain processes on your machine, with **no isolation**. Use it for
+development only. Install [exojac](https://github.com/exojac/exojac), then:
+
+```bash
+JAC_DEPLOY_KEY=dev SANDJAC_DRIVER=fake SANDJAC_ALLOW_FAKE=1 exojac run sandjac
+```
+
+In another terminal:
+
+```bash
+curl -X PUT -H 'x-jac-key: dev' http://127.0.0.1:8000/v1/sandboxes/hello -d '{
+  "image": "none", "isolation": "none", "expires_in_seconds": 60,
+  "limits": {"memory_mb": 64, "cpus": 1, "processes": 8},
+  "command": ["/bin/sh", "-c", "sleep 5; exit 3"]}'
+```
+
+```bash
+curl -H 'x-jac-key: dev' http://127.0.0.1:8000/v1/sandboxes/hello
+```
+
+| Variable | Sets | If missing |
+| --- | --- | --- |
+| `JAC_DEPLOY_KEY` | The API key | Every request is refused |
+| `JAC_SANDJAC_LISTEN` | The address it listens on | `127.0.0.1:8000` |
+| `JAC_SANDJAC_DATA` | Where records are kept | `.jac/data/sandjac` |
+| `SANDJAC_DRIVER` | The driver. Only `fake` so far, which also needs `SANDJAC_ALLOW_FAKE=1` | No sandbox can be made |
+| `SANDJAC_MEMORY_MB` | Memory to share among sandboxes | Three quarters of the machine's |
+| `SANDJAC_MAX_SANDBOXES` | The most at once | 64 |
+
+## Test
 
 ```bash
 exojac check sandjac
-exojac run sandjac
+exojac test
+exojac build
+```
+
+The gate drives the built server over HTTP, on a Mac:
+
+```bash
+dist/gate-macos-aarch64 dist/sandjac-macos-aarch64
 ```
 
 ## Thanks

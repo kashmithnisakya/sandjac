@@ -1,6 +1,6 @@
 # Sandjac: design
 
-*Draft 1, 31 December 2026.*
+*Draft 2, 31 December 2026: corrected while building the first part of v0.1.*
 
 Sandjac is an open-source sandbox host, written in Jac with
 [exojac](https://github.com/exojac/exojac). A program asks it over HTTP for a sandbox, an
@@ -49,7 +49,8 @@ flowchart LR
 | **Egress proxy** | The only way out. Starts from Flowline's `bridge/egress.jac` |
 | **Guest agent** | Runs inside the sandbox from v0.3: commands and files, and later the VM's start-up |
 
-These are modes of one program: `sandjac serve`, `sandjac egress` and `sandjac guest`.
+The server, the proxy and the guest agent are separate programs of one project. exojac keeps records on
+disk only for a program that does nothing but serve, so they cannot be modes of one.
 
 ## 3. API
 
@@ -88,9 +89,11 @@ These are modes of one program: `sandjac serve`, `sandjac egress` and `sandjac g
 ```
 
 - **`name` is the caller's.** A retry after a lost reply cannot start a second sandbox. The same
-  name with a different request is refused.
+  name with a different request is refused. File contents, environment values and egress keys are not
+  compared, since they may be secrets.
 - **`isolation` is a minimum:** `container`, `gvisor` or `vm`, in that order. There is no default,
-  so nobody gets a weaker level by accident.
+  so nobody gets a weaker level by accident. `none` accepts the fake driver, for tests.
+- **An unknown field is refused,** so a misspelled limit is never taken for no limit.
 - **`files` may hold secrets.** They are never logged or saved in a record. An empty `command` uses
   the image's own.
 - **`capabilities`** starts empty. The host has a list of the ones it permits.
@@ -105,7 +108,10 @@ stateDiagram-v2
     [*] --> starting
     starting --> running
     starting --> failed
-    running --> ended: exit, stop or expiry
+    starting --> stopping: stop or expiry
+    running --> stopping: exit, stop or expiry
+    stopping --> ended: removed
+    running --> ended: lost
     running --> paused: v0.5
     paused --> running
     paused --> ended
@@ -115,18 +121,31 @@ stateDiagram-v2
 
 A finished sandbox's record stays for an hour, so a caller can read why it ended.
 
+A create answers at once with `starting`; the caller reads the state until it is `running`. Room is held
+until a sandbox is really removed, not only asked to stop.
+
+### Replies
+
+A sandbox is answered as `{"sandbox": {...}}`, and a refusal as
+`{"problem": {"code": "...", "message": "..."}}`:
+
+| Status | Codes |
+| --- | --- |
+| 400 | `invalid` |
+| 403 | A missing or wrong key (exojac's own reply) |
+| 404 | `not_found` |
+| 409 | `name_taken`, `busy`, `ended` |
+| 422 | `isolation_unavailable`, `limit_unavailable` |
+| 503 | `full` |
+
 ### What exojac's server means for the API
 
-| Fact from exojac's docs | Decision |
+| Fact | Decision |
 | --- | --- |
 | An untagged endpoint takes only the deployment key (`x-jac-key`) | Use it as the API key in v0.1 |
-| Replies are `{"ok": …, "data": …}`, and I found no documented way for a function to choose its status code | Expected refusals are data: `{"problem": {"code": "full", "message": "…"}}` |
-| A `@restspec` route cannot stream | Command output uses the function's `/__jac/call/…` address, as server-sent events |
+| A route can take the whole request and give the whole reply | Every route does, which gives real status codes and allows streaming |
 | A request body is at most 16 MiB | Larger files are sent in parts |
 | At most 256 calls run at once, and a stream holds one | Limit open streams, and keep room for stop requests |
-
-Problem codes: `invalid`, `name_taken`, `full`, `isolation_unavailable`, `limit_unavailable`,
-`image_missing`, `driver_failed`, `not_found`.
 
 ## 4. Drivers
 
@@ -152,7 +171,8 @@ hiccup is never read as a dead sandbox.
 | Needs | nothing | Docker 28+ | Docker 28+, `runsc` | Linux with KVM |
 | Used for | tests | trusted teams, Mac development | untrusted code | untrusted code |
 
-The fake driver starts only with a separate development setting, and `/v1/host` reports it.
+The fake driver runs commands as plain processes. It needs `SANDJAC_ALLOW_FAKE=1` as well as
+`SANDJAC_DRIVER=fake`, and `/v1/host` reports it.
 
 ### 4.1 Container driver (v0.1, gVisor in v0.2)
 
@@ -271,15 +291,15 @@ has passed the same tests. Flowline on Kubernetes then needs only Sandjac's addr
 
 ```text
 sandjac/
-  jac.toml  archwire.jac  main.jac
-  api/       requests, replies, checks
-  core/      records, room, expiry, recovery
-  drivers/   fake, container, firecracker
-  egress/    the proxy
-  guest/     the agent inside a sandbox
-  client/    a small Jac client
-  tests/     driver tests, escape tests
-  docs/      this design, install, API, security
+  jac.toml  archwire.jac
+  api.jac    the HTTP API
+  core/      the request's checks; records, room, expiry, recovery
+  drivers/   the interface, fake; later container and firecracker
+  gate.jac   drives the built server over HTTP
+  egress/    the proxy (to come)
+  guest/     the agent inside a sandbox (v0.3)
+  client/    a small Jac client (v0.3)
+  docs/      this design
 ```
 
 - **Rules:** exojac's own, as in Flowline: bodies in `impl/`, explanations in `notes/`, wiring in

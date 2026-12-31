@@ -1,2 +1,6 @@
 [project]
 name = "sandjac"
+exojac = "0.8.11"
+
+[fmt]
+notes = true
