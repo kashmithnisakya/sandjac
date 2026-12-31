@@ -91,3 +91,14 @@ jobs:
             echo "=== $runtime"
             SANDJAC_TEST_DOCKER=1 SANDJAC_TEST_RUNTIME=$runtime exojac test drivers/container.jac
           done
+
+      - name: The attacks work where nothing stops them
+        run: escape/control.sh
+
+      - name: Escape tests
+        run: |
+          exojac build sandjac
+          exojac build gate
+          for driver in gvisor docker; do
+            dist/gate-linux-x86_64 dist/sandjac-linux-x86_64 $driver escape/attack.sh
+          done
