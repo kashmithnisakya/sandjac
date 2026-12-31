@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  gvisor:
+  vm:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -18,17 +18,6 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/checkout@v7
         with: { repository: kashmithnisakya/flowline-neojac, path: flowline, persist-credentials: false }
-      - name: Install gVisor
-        run: |
-          set -e
-          V=release-20261231.0; mkdir /tmp/g && cd /tmp/g
-          u=https://github.com/google/gvisor/releases/download/$V
-          curl -fsSLO $u/gvisor-x86_64.tar.zstd; curl -fsSLO $u/SHA256SUMS
-          sha256sum -c --ignore-missing SHA256SUMS
-          mkdir x && tar --zstd -xf gvisor-x86_64.tar.zstd -C x && find x -maxdepth 3 | head -20
-          sudo cp -r $(dirname $(find x -name runsc -type f | head -1))/. /usr/local/bin/
-          sudo /usr/local/bin/runsc install && sudo systemctl restart docker
-          runsc --version; docker run --rm --runtime=runsc debian:13-slim sh -c 'uname -a; dmesg | head -3'
       - name: Build Flowline's sandbox image
         id: image
         working-directory: flowline
@@ -40,9 +29,24 @@ jobs:
           exojac install
           exojac build bridge --target linux-x86_64
           docker build -q -t flowline-bridge -f bridge/Dockerfile dist
-      - name: Network, with the proxy outside gVisor
-        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        run: timeout 150 spike/gvisor/net.sh runsc flowline-bridge runc
-      - name: Process limits
-        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        run: timeout 300 spike/gvisor/procs.sh flowline-bridge
+      - name: Firecracker, a kernel, and the image as a disk
+        run: |
+          set -e
+          mkdir -p /tmp/vm && cd /tmp/vm; V=v1.19.0
+          u=https://github.com/firecracker-microvm/firecracker/releases/download/$V
+          curl -fsSLO $u/firecracker-$V-x86_64.tgz; curl -fsSLO $u/firecracker-$V-x86_64.tgz.sha256.txt
+          sha256sum -c firecracker-$V-x86_64.tgz.sha256.txt; tar xf firecracker-$V-x86_64.tgz
+          cp $(find . -name "firecracker-$V-x86_64" -type f) firecracker; ./firecracker --version | head -1
+          k=https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261230-4c4355622379-0/x86_64/vmlinux-6.18.69
+          curl -fsSLo vmlinux $k; curl -fsSL $k.config | grep -E 'CONFIG_(VIRTIO_VSOCKETS|EXT4_FS|OVERLAY_FS|DEVTMPFS)='
+          curl -fsSL https://github.com/exojac/exojac/releases/download/v0.8.11/install.sh | bash -s -- --version 0.8.11 >/dev/null 2>&1
+          export PATH=$HOME/.local/bin:$PATH; exojac --version
+          cp $GITHUB_WORKSPACE/spike/vm/*.jac .; exojac build guest.jac -o guest; exojac build host.jac -o host
+          mkdir root; c=$(docker create flowline-bridge); docker export $c | sudo tar -xf - -C root; docker rm $c >/dev/null
+          sudo install -m 755 guest root/init; ls -la root/init
+          truncate -s 4G disk.ext4; time sudo mkfs.ext4 -q -F -d root disk.ext4; sudo chown $USER disk.ext4
+      - name: A microVM driven from exojac
+        run: |
+          sudo chmod 666 /dev/kvm; cd /tmp/vm; mkdir run
+          timeout 240 ./host ./firecracker vmlinux disk.ext4 run $GITHUB_WORKSPACE/spike/gvisor/agent.mjs; r=$?
+          echo "exit $r"; echo "--- console"; tail -40 run/one.log; echo "--- after the resume"; tail -15 run/two.log 2>/dev/null; ls -lh run; exit $r
