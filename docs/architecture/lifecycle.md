@@ -69,6 +69,17 @@ sequenceDiagram
 
 The caller reads the state until it is what they wait for. Nothing is pushed to them.
 
+## What a start makes
+
+```mermaid
+flowchart LR
+    a["Closed network"] --> b["Proxy's network"] --> c["Proxy, until it is ready"] --> d["Container"] --> e["Files"] --> f["Its command"]
+```
+
+The first three only if the request has `egress`. Each part carries this server's label and the
+sandbox's name, so whatever a failed start or a killed server leaves is found and removed. A sandbox is
+`ended` only when all of it is gone.
+
 ## How a create is decided
 
 The checks run in this order. The first that matches is the answer.
@@ -109,5 +120,7 @@ flowchart TD
 | Records are brought up to date | Every second |
 | A sandbox is looked at, or its stop tried again | At most every 2 seconds |
 | Sandboxes with no record are looked for | Every 60 seconds, and at the start |
+| A proxy may take to be ready | 15 seconds, or the start fails |
+| A command may take | What the caller says, up to 1 hour |
 | A finished record is kept | 1 hour |
 | The longest a sandbox may be given at once | 24 hours; extending it starts again from now |

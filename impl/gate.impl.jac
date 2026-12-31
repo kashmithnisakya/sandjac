@@ -211,6 +211,16 @@ with entry:__main__ {
         if s.pid {
             s.end(signal.SIGKILL);
         }
+        if real_driver {
+            for ident in ask_docker("ps", "-aq", "--filter", mine(s)).split() {
+                ask_docker("rm", "-f", ident);
+            }
+            for ident in ask_docker(
+                "network", "ls", "-q", "--filter", mine(s)
+            ).split() {
+                ask_docker("network", "rm", ident);
+            }
+        }
         shutil.rmtree(home, ignore_errors=True);
     }
 }
