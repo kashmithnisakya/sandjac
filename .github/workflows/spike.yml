@@ -8,28 +8,42 @@ permissions:
   contents: read
 
 jobs:
-  host:
+  gvisor:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
+    env:
+      EXOJAC_TELEMETRY: "off"
     steps:
-      - name: What this machine offers
-        run: |
-          uname -a; nproc; free -m | head -2; id
-          ls -l /dev/kvm /dev/vhost-vsock /dev/net/tun || true
-          grep -cE 'vmx|svm' /proc/cpuinfo || true
-          docker version --format '{{.Server.Version}}'; docker info --format '{{.CgroupVersion}} {{.Driver}}'
-      - name: KVM opens
-        if: ${{ !cancelled() }}
-        run: sudo python3 -c "import fcntl,os; f=os.open('/dev/kvm',os.O_RDWR); print('KVM API', fcntl.ioctl(f,0xAE00,0)); print('VM fd', fcntl.ioctl(f,0xAE01,0))"
-      - name: gVisor runs in Docker
-        if: ${{ !cancelled() }}
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v7
+        with: { repository: kashmithnisakya/flowline-neojac, path: flowline, persist-credentials: false }
+      - name: Install gVisor
         run: |
           set -e
-          u=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)
-          mkdir /tmp/g && cd /tmp/g
-          curl -fsSL --remote-name-all $u/runsc $u/runsc.sha512 $u/containerd-shim-runsc-v1 $u/containerd-shim-runsc-v1.sha512
-          sha512sum -c runsc.sha512 containerd-shim-runsc-v1.sha512
-          chmod +x runsc containerd-shim-runsc-v1 && sudo mv runsc containerd-shim-runsc-v1 /usr/local/bin/
+          V=release-20261231.0; mkdir /tmp/g && cd /tmp/g
+          u=https://github.com/google/gvisor/releases/download/$V
+          curl -fsSLO $u/gvisor-x86_64.tar.zstd; curl -fsSLO $u/SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          mkdir x && tar --zstd -xf gvisor-x86_64.tar.zstd -C x && find x -maxdepth 3 | head -20
+          sudo cp -r $(dirname $(find x -name runsc -type f | head -1))/. /usr/local/bin/
           sudo /usr/local/bin/runsc install && sudo systemctl restart docker
-          runsc --version
-          docker run --rm --runtime=runsc debian:13-slim sh -c 'dmesg | head -5; uname -a'
+          runsc --version; docker run --rm --runtime=runsc debian:13-slim sh -c 'uname -a; dmesg | head -3'
+      - name: Build Flowline's sandbox image
+        working-directory: flowline
+        run: |
+          set -e
+          curl -fsSL https://github.com/exojac/exojac/releases/download/v0.8.8/install.sh | bash -s -- --version 0.8.8 >/dev/null 2>&1
+          export PATH=$HOME/.local/bin:$PATH
+          git log -1 --format='flowline %h'
+          exojac build bridge --target linux-x86_64
+          docker build -q -t flowline-bridge -f bridge/Dockerfile dist
+      - name: Agents
+        if: ${{ !cancelled() }}
+        run: r=0; for rt in runc runsc; do for a in claude codex; do echo "=== $a in $rt"; timeout 150 spike/gvisor/try.sh $rt flowline-bridge $a || r=1; done; done; exit $r
+      - name: Network
+        if: ${{ !cancelled() }}
+        run: r=0; for rt in runc runsc; do echo "=== $rt"; timeout 150 spike/gvisor/net.sh $rt flowline-bridge || r=1; done; exit $r
+      - name: Limits, files and endings
+        if: ${{ !cancelled() }}
+        run: r=0; for rt in runc runsc; do echo "=== $rt"; timeout 200 spike/gvisor/limits.sh $rt flowline-bridge || r=1; done; exit $r
