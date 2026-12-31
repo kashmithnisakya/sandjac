@@ -1,14 +1,14 @@
 #!/bin/bash
-# The way out: a sandbox on an inner network, its proxy reached by address. net.sh <runtime> <image>
+# The way out: a sandbox on an inner network, its proxy reached by address. net.sh <runtime> <image> [<the proxy's runtime>]
 set -u
-rt=$1; image=$2; n=spike-$rt; fails=0
+rt=$1; image=$2; door_rt=${3:-$1}; n=spike-$rt-$door_rt; fails=0
 hard="--cap-drop=ALL --security-opt=no-new-privileges"
 clean() { docker rm -f $n-box $n-door >/dev/null 2>&1; docker network rm $n-in $n-out >/dev/null 2>&1; }
 trap clean EXIT; clean
 docker network create --internal --opt=com.docker.network.bridge.gateway_mode_ipv4=isolated $n-in >/dev/null
 docker network create $n-out >/dev/null
 # The proxy is Flowline's bridge program, in the same runtime.
-docker create --runtime=$rt --name=$n-door $hard --network=$n-out --user=65534:65534 --read-only --memory=128m --pids-limit=64 \
+docker create --runtime=$door_rt --name=$n-door $hard --network=$n-out --user=65534:65534 --read-only --memory=128m --pids-limit=64 \
   --entrypoint=/opt/flowline/bridge "$image" egress example.com:443 github.com:443 >/dev/null
 docker network connect $n-in $n-door && docker start $n-door >/dev/null
 door=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$n-in\").IPAddress}}" $n-door)
@@ -30,4 +30,4 @@ try "straight to the host" "E[A-Z]+|E no answer" "node -e '$direct' $outer 22 | 
 try "looking up a name" "no name" "node -e 'require(\"dns\").lookup(\"example.com\",(e)=>console.log(e?\"no name\":\"RESOLVED\"))'"
 try "git clones through the proxy" "cloned" "cd /tmp && export https_proxy=http://egress:3128 && git clone -q --depth 1 https://github.com/kashmithnisakya/sandjac.git c && test -f c/README.md && echo cloned"
 docker logs $n-door 2>&1 | tail -3
-[ $fails = 0 ] && echo "PASS network $rt" || { echo "FAIL network $rt"; exit 1; }
+[ $fails = 0 ] && echo "PASS network $rt, proxy $door_rt" || { echo "FAIL network $rt, proxy $door_rt"; exit 1; }

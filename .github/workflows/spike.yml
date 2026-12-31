@@ -40,12 +40,9 @@ jobs:
           exojac install
           exojac build bridge --target linux-x86_64
           docker build -q -t flowline-bridge -f bridge/Dockerfile dist
-      - name: Agents
+      - name: Network, with the proxy outside gVisor
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        run: r=0; for rt in runc runsc; do for a in claude codex; do echo "=== $a in $rt"; timeout 150 spike/gvisor/try.sh $rt flowline-bridge $a || r=1; done; done; exit $r
-      - name: Network
+        run: timeout 150 spike/gvisor/net.sh runsc flowline-bridge runc
+      - name: Process limits
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        run: r=0; for rt in runc runsc; do echo "=== $rt"; timeout 150 spike/gvisor/net.sh $rt flowline-bridge || r=1; done; exit $r
-      - name: Limits, files and endings
-        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        run: r=0; for rt in runc runsc; do echo "=== $rt"; timeout 200 spike/gvisor/limits.sh $rt flowline-bridge || r=1; done; exit $r
+        run: timeout 300 spike/gvisor/procs.sh flowline-bridge
