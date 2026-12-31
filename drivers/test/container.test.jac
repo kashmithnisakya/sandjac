@@ -172,3 +172,48 @@ test "a sandbox reaches what is listed, through its proxy, and leaves nothing" {
         assert d.list_names() == [];
     }
 }
+
+def told(d: Container, name: str, c: Command) -> tuple[Ran, str, str] {
+    out = Queue[tuple[str, bytes]]();
+    got = d.run(name, c, out);
+    held = {"stdout": b"", "stderr": b""};
+    while not out.empty() {
+        (kind, data) = out.get();
+        held[kind] += data;
+    }
+    return (got, held["stdout"].decode(), held["stderr"].decode());
+}
+
+test "a command's output, input, environment, folder, user and exit code" {
+    d = on_docker();
+    if can_run(d) {
+        assert d.start("r", asked("sleep 60", 40)).ok;
+        c = Command(
+            command=["sh", "-c", "cat; echo $WORD; pwd; id -u; echo bad >&2; exit 9"],
+            env={"WORD": "there"},
+            cwd="/tmp",
+            user="1000:1000",
+            stdin_base64=base64.b64encode(b"sent ").decode(),
+        );
+        (got, said, wrong) = told(d, "r", c);
+        assert got.exit_code == 9 and not got.timed_out, str(got);
+        assert said == "sent there\n/tmp\n1000\n" and wrong == "bad\n", said + wrong;
+
+        big = b"0123456789abcdef" * 262144;
+        c = Command(command=["sha256sum"], stdin_base64=base64.b64encode(big).decode());
+        assert told(d, "r", c)[1].startswith(hashlib.sha256(big).hexdigest());
+        c = Command(command=["head", "-c", "5000000", "/dev/zero"]);
+        assert len(told(d, "r", c)[1]) == 5000000;
+
+        c = Command(command=["sh", "-c", "sleep 30"], timeout_seconds=1);
+        got = told(d, "r", c)[0];
+        assert got.timed_out and got.exit_code is None, str(got);
+        assert told(d, "r", Command(command=["/no/such"]))[0].exit_code == 127;
+        assert "refused" in d.run("gone", c, Queue[tuple[str, bytes]]()).why;
+
+        held = "grep -E 'CapEff|NoNewPrivs' /proc/self/status; ulimit -u";
+        said = told(d, "r", Command(command=["sh", "-c", held]))[1];
+        assert "0000000000000000" in said and "NoNewPrivs:\t1" in said, said;
+        d.stop("r");
+    }
+}

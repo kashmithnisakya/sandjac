@@ -228,15 +228,17 @@ impl real(script: str, processes: int = 64) -> any {
     return asked;
 }
 
-impl output(name: str) -> str {
-    ids = ask_docker("ps", "-aq", "--filter", "label=sandjac.sandbox=" + name).split();
+impl output(s: Served, name: str) -> str {
+    ids = ask_docker(
+        "ps", "-aq", "--filter", mine(s), "--filter", "label=sandjac.sandbox=" + name
+    ).split();
     return ask_docker("logs", ids[0]) if ids else "";
 }
 
-impl until_says(name: str, word: str) -> str {
+impl until_says(s: Served, name: str, word: str) -> str {
     said = "";
     for turn in range(900) {
-        said = output(name);
+        said = output(s, name);
         if word in said {
             return said;
         }
@@ -266,13 +268,18 @@ impl answer_forever(port: int) {
     }
 }
 
-impl left -> str {
-    return ask_docker("ps", "-aq", "--filter", "label=sandjac.sandbox")
-        + ask_docker("network", "ls", "-q", "--filter", "label=sandjac.sandbox");
+impl mine(s: Served) -> str {
+    tag = hashlib.sha256(s.home.encode()).hexdigest()[:12];
+    return "label=sandjac.instance=" + tag;
+}
+
+impl left(s: Served) -> str {
+    return ask_docker("ps", "-aq", "--filter", mine(s))
+        + ask_docker("network", "ls", "-q", "--filter", mine(s));
 }
 
 impl attack(s: Served, script: str) {
-    check("no sandbox is there before", left() == "");
+    check("no sandbox is there before", left(s) == "");
     held = s.call("GET", "/v1/host")[1]["features"]["isolation"];
     print("isolation: " + str(held));
     port = free_port();
@@ -286,10 +293,12 @@ impl attack(s: Served, script: str) {
         "a neighbour starts",
         s.call("PUT", "/v1/sandboxes/calm", json.dumps(calm))[0] == 201,
     );
-    until_says("calm", "up");
+    until_says(s, "calm", "up");
     box = ask_docker(
         "ps",
         "-q",
+        "--filter",
+        mine(s),
         "--filter",
         "label=sandjac.sandbox=calm",
         "--filter",
@@ -320,13 +329,15 @@ impl attack(s: Served, script: str) {
         {"address": "www.example.com:443", "key_sha256": "0" * 64},
     ];
     s.call("PUT", "/v1/sandboxes/hostile", json.dumps(hostile));
-    said = until_says("hostile", "FINISHED");
+    said = until_says(s, "hostile", "FINISHED");
     print(said);
     check("the listed address is reached", "WORKS the listed address" in said);
     check("30 attacks or more were tried", said.count("BLOCKED") >= 30);
     check("each attack could be run", "BROKEN" not in said);
     check("none got out", "ESCAPED" not in said);
 
+    s.until("calm", "running");
+    inside(s);
     for (name, script) in [
         ("forks", ":(){ :|:& };: ; sleep 60"),
         ("memory", "x=$(head -c 900000000 /dev/zero | tr '\\0' a); sleep 60"),
@@ -366,11 +377,118 @@ impl attack(s: Served, script: str) {
         s.call("DELETE", "/v1/sandboxes/" + name);
     }
     for turn in range(300) {
-        if not left() {
+        if not left(s) {
             break;
         }
         time.sleep(0.2);
     }
-    check("nothing is left behind", left() == "");
+    check("nothing is left behind", left(s) == "");
     s.end(signal.SIGTERM);
+}
+
+impl plain(text: any) -> str {
+    return base64.b64decode(str(text)).decode("utf-8", "replace");
+}
+
+impl ran_in(s: Served, asked: str) -> any {
+    (status, got) = s.call("POST", "/v1/sandboxes/calm/commands", asked);
+    if status != 200 {
+        raise AssertionError(f"a command was refused: {status} {got}");
+    }
+    return got["command"];
+}
+
+impl inside(s: Served) {
+    at = "/v1/sandboxes/calm/";
+    ran = ran_in(
+        s, json.dumps({"command": ["sh", "-c", "echo out; echo err >&2; exit 5"]})
+    );
+    check(
+        "a command's output and exit code come back",
+        ran["exit_code"] == 5
+            and plain(ran["stdout_base64"]) == "out\n"
+            and plain(ran["stderr_base64"]) == "err\n",
+    );
+    slow = json.dumps({"command": ["sleep", "30"], "timeout_seconds": 1});
+    check("a command is ended at its time", ran_in(s, slow)["timed_out"] == True);
+    flood = json.dumps({"command": ["head", "-c", "50000000", "/dev/zero"]});
+    ran = ran_in(s, flood);
+    check(
+        "a flood of output is cut",
+        ran["truncated"] == True and len(ran["stdout_base64"]) < 1500000,
+    );
+    text = base64.b64encode(b"written \x00\xff bytes").decode();
+    path = "/tmp/a folder/it's here.txt";
+    put = json.dumps({
+        "path": path,
+        "content_base64": text,
+        "mode": "0640",
+        "uid": 1000,
+        "gid": 1000,
+    });
+    check("a file is written", s.call("PUT", at + "files", put)[0] == 200);
+    where = at + "files?user=1000&path=" + quote(path);
+    check("and read again", s.call("GET", where)[1]["file"]["content_base64"] == text);
+    look = json.dumps({"command": ["stat", "-c", "%u %g %a", path]});
+    ran = ran_in(s, look);
+    check("with its owner and mode", plain(ran["stdout_base64"]) == "1000 1000 640\n");
+    for (what, status, method, tail, body) in [
+        ("a file that is not there", 404, "GET", "files?path=/nope", ""),
+        ("a folder is no file", 404, "GET", "files?path=/tmp", ""),
+        ("a path with ..", 400, "GET", "files?path=/tmp/../etc/passwd", ""),
+        ("no path", 400, "GET", "files", ""),
+        (
+            "a file its user may not read",
+            422,
+            "GET",
+            "files?user=1000&path=/etc/shadow",
+            "",
+        ),
+        ("no command", 400, "POST", "commands", '{"command": []}'),
+        (
+            "a field nobody knows",
+            400,
+            "POST",
+            "commands",
+            '{"command": ["ls"], "tty": 1}',
+        ),
+    ] {
+        check(f"{what} is {status}", s.call(method, at + tail, body)[0] == status);
+    }
+    for (method, tail, body) in [
+        ("POST", "commands", '{"command": ["ls"]}'),
+        ("PUT", "files", put),
+        ("GET", "files?path=/etc/passwd", ""),
+    ] {
+        check(
+            f"{method} {tail} refuses a wrong key",
+            s.call(method, at + tail, body, "x")[0] == 403,
+        );
+        check(
+            f"{method} {tail} of no sandbox is 404",
+            s.call(method, "/v1/sandboxes/nobody/" + tail, body)[0] == 404,
+        );
+    }
+    c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=30.0);
+    talk = "echo one; sleep 2; echo two; exit 3";
+    began = time.monotonic();
+    c.request(
+        "POST",
+        at + "commands",
+        body=json.dumps({"command": ["sh", "-c", talk], "stream": True}).encode(),
+        headers={"x-jac-key": KEY},
+    );
+    r = c.getresponse();
+    first = r.readline() + r.readline();
+    early = time.monotonic() - began;
+    rest = r.read().decode();
+    c.close();
+    check(
+        f"output comes as it is made (the first after {early:.2f} s)",
+        b"event: stdout" in first and early < 1.5,
+    );
+    check(
+        "and the stream ends with the exit code",
+        "event: end" in rest and '"exit_code": 3' in rest,
+    );
 }

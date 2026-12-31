@@ -8,11 +8,13 @@ import json;
 import os;
 import tarfile;
 import time;
+import from queue { Queue }
 import from urllib.parse { quote }
 
 glob OLDEST_DOCKER: int = 28,
      SPARE_PROCESSES: int = 256,
      PROXY_PORT: int = 3128,
+     LATE_SECONDS: float = 10.0,
      PROXY_SECONDS: float = 15.0,
      LABEL: str = "sandjac.instance",
      NAME_LABEL: str = "sandjac.sandbox";
@@ -41,5 +43,6 @@ obj Container(Driver) {
     def start(name: str, spec: Spec) -> Started;
     def inspect(name: str) -> Seen;
     def stop(name: str);
+    def run(name: str, c: Command, out: Queue[tuple[str, bytes]]) -> Ran;
     def list_names -> list[str];
 }

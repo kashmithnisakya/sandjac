@@ -68,6 +68,52 @@ impl reach_problem(r: Reach) -> str {
     return "";
 }
 
+impl env_problem(env: dict[str, str]) -> str {
+    for (key, value) in env.items() {
+        if re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", key) is None or "\0" in value {
+            return "env's names are letters, digits and '_', and its values hold no NUL";
+        }
+    }
+    return "";
+}
+
+impl command_problem(c: &Command) -> str {
+    if not c.command or not c.command[0] or any(["\0" in p for p in c.command]) {
+        return "command starts with a program, and holds no NUL";
+    }
+    if c.cwd and (not c.cwd.startswith("/") or "\0" in c.cwd) {
+        return "cwd is an absolute path";
+    }
+    if (
+        c.user
+        and re.fullmatch("([0-9]{1,10}|[a-z_][a-z0-9_-]{0,31})(:[0-9]{1,10})?", c.user)
+            is None
+    ) {
+        return "user is a name or a number, and may have ':' and a group's number";
+    }
+    if c.timeout_seconds < 1 or c.timeout_seconds > LONGEST_COMMAND {
+        return "timeout_seconds is from 1 to " + str(LONGEST_COMMAND);
+    }
+    try {
+        base64.b64decode(c.stdin_base64, validate=True);
+    } except ValueError {
+        return "stdin_base64 is base64";
+    }
+    return env_problem(c.env);
+}
+
+impl command_copied(c: &Command) -> own Command {
+    return Command(
+        command=[p for p in c.command],
+        env={k: v for (k, v) in c.env.items()},
+        cwd=c.cwd,
+        user=c.user,
+        stdin_base64=c.stdin_base64,
+        timeout_seconds=c.timeout_seconds,
+        stream=c.stream,
+    );
+}
+
 impl spec_problem(spec: &Spec) -> str {
     if re.fullmatch("[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}", spec.image) is None {
         return "image is the name of an image";
@@ -87,10 +133,9 @@ impl spec_problem(spec: &Spec) -> str {
     {
         return "command starts with a program, and holds no NUL";
     }
-    for (key, value) in spec.env.items() {
-        if re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", key) is None or "\0" in value {
-            return "env's names are letters, digits and '_', and its values hold no NUL";
-        }
+    problem = env_problem(spec.env);
+    if problem {
+        return problem;
     }
     for c in spec.capabilities {
         if c not in CAPABILITIES {

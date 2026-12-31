@@ -195,6 +195,7 @@ impl Container.features -> Features {
     return Features(
         driver="gvisor" if safe else "docker",
         isolation="gvisor" if safe else "container",
+        commands=True,
     );
 }
 
@@ -275,4 +276,55 @@ impl Container.list_names -> list[str] {
         *label_names("/containers/json?all=1&"),
         *label_names("/networks?"),
     });
+}
+
+impl Container.run(name: str, c: Command, out: Queue[tuple[str, bytes]]) -> Ran {
+    asked: dict[str, any] = {
+        "AttachStdin": True,
+        "AttachStdout": True,
+        "AttachStderr": True,
+        "Env": [f"{k}={v}" for (k, v) in c.env.items()],
+        "Cmd": ["timeout", "-s", "KILL", str(c.timeout_seconds), *c.command],
+    };
+    if c.cwd {
+        asked["WorkingDir"] = c.cwd;
+    }
+    if c.user {
+        asked["User"] = c.user;
+    }
+    made = engine_json("POST", f"/containers/{in_docker(name)}/exec", asked);
+    if not made.ok() {
+        return Ran(why=f"Docker refused the command ({made.status})");
+    }
+    ident = str(made.data()["Id"]);
+    began = time.monotonic();
+    s = attached(f"/exec/{ident}/start");
+    try {
+        ended = carry(
+            s,
+            base64.b64decode(c.stdin_base64),
+            out,
+            began + c.timeout_seconds + LATE_SECONDS,
+        );
+        if not ended {
+            return Ran(timed_out=True, why="it did not end in time");
+        }
+    } finally {
+        s.close();
+    }
+    late = time.monotonic() - began >= c.timeout_seconds;
+    for turn in range(100) {
+        now: dict[str, any] = must(
+            engine("GET", f"/exec/{ident}/json"), "no exec"
+        ).data();
+        if not now["Running"] and now["ExitCode"] is not None {
+            code = int(now["ExitCode"]);
+            if late and code == 137 {
+                return Ran(timed_out=True, why="it did not end in time");
+            }
+            return Ran(exit_code=code);
+        }
+        time.sleep(0.05);
+    }
+    return Ran(why="Docker did not say how it ended");
 }
