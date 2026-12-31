@@ -13,8 +13,8 @@ glob MOST_COMMANDS: int = 32,
      MOST_FILE: int = 10485760,
      NO_FILE: int = 44,
      BIG_FILE: int = 45,
-     READ: str = "[ -f \"$1\" ] || exit 44; [ \"$(wc -c <\"$1\")\" -le \"$2\" ] || "
-         "exit 45; exec cat -- \"$1\"",
+     READ: str = "[ -f \"$1\" ] || exit 44; [ -r \"$1\" ] || exit 1; [ \"$(wc -c "
+         "<\"$1\")\" -le \"$2\" ] || exit 45; exec cat -- \"$1\"",
      WRITE: str = "[ ! -d \"$1\" ] || exit 1; mkdir -p -- \"$(dirname -- \"$1\")\" || "
          "exit 1; t=\"$1.sandjac-$$\"; umask 077; cat >\"$t\" && [ \"$(wc -c "
          "<\"$t\")\" -eq \"$3\" ] && chmod \"$2\" \"$t\" && mv -f -- \"$t\" \"$1\" || "
