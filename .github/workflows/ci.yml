@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The release jac.toml names. The formatter's output is the release's too.
+  EXOJAC_VERSION: "0.8.11"
+  EXOJAC_TELEMETRY: "off"
+
+jobs:
+  check:
+    name: check, test and gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install exojac
+        run: |
+          curl -fsSL "https://github.com/exojac/exojac/releases/download/v$EXOJAC_VERSION/install.sh" \
+            | bash -s -- --version "$EXOJAC_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Format
+        run: exojac fmt --check .
+
+      - name: Check
+        if: ${{ !cancelled() }}
+        run: exojac check sandjac && exojac check gate
+
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: exojac test
+
+      # Drives the built server over HTTP and kills it while a sandbox runs.
+      - name: Gate
+        if: ${{ !cancelled() }}
+        run: |
+          exojac build
+          dist/gate-linux-x86_64 dist/sandjac-linux-x86_64
