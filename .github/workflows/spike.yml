@@ -1,0 +1,35 @@
+name: Spike
+
+on:
+  push:
+    branches: ["spike/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: What this machine offers
+        run: |
+          uname -a; nproc; free -m | head -2; id
+          ls -l /dev/kvm /dev/vhost-vsock /dev/net/tun || true
+          grep -cE 'vmx|svm' /proc/cpuinfo || true
+          docker version --format '{{.Server.Version}}'; docker info --format '{{.CgroupVersion}} {{.Driver}}'
+      - name: KVM opens
+        if: ${{ !cancelled() }}
+        run: sudo python3 -c "import fcntl,os; f=os.open('/dev/kvm',os.O_RDWR); print('KVM API', fcntl.ioctl(f,0xAE00,0)); print('VM fd', fcntl.ioctl(f,0xAE01,0))"
+      - name: gVisor runs in Docker
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          u=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)
+          mkdir /tmp/g && cd /tmp/g
+          curl -fsSL --remote-name-all $u/runsc $u/runsc.sha512 $u/containerd-shim-runsc-v1 $u/containerd-shim-runsc-v1.sha512
+          sha512sum -c runsc.sha512 containerd-shim-runsc-v1.sha512
+          chmod +x runsc containerd-shim-runsc-v1 && sudo mv runsc containerd-shim-runsc-v1 /usr/local/bin/
+          sudo /usr/local/bin/runsc install && sudo systemctl restart docker
+          runsc --version
+          docker run --rm --runtime=runsc debian:13-slim sh -c 'dmesg | head -5; uname -a'
