@@ -30,20 +30,22 @@ jobs:
           sudo /usr/local/bin/runsc install && sudo systemctl restart docker
           runsc --version; docker run --rm --runtime=runsc debian:13-slim sh -c 'uname -a; dmesg | head -3'
       - name: Build Flowline's sandbox image
+        id: image
         working-directory: flowline
         run: |
           set -e
           curl -fsSL https://github.com/exojac/exojac/releases/download/v0.8.8/install.sh | bash -s -- --version 0.8.8 >/dev/null 2>&1
           export PATH=$HOME/.local/bin:$PATH
           git log -1 --format='flowline %h'
+          exojac install
           exojac build bridge --target linux-x86_64
           docker build -q -t flowline-bridge -f bridge/Dockerfile dist
       - name: Agents
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: r=0; for rt in runc runsc; do for a in claude codex; do echo "=== $a in $rt"; timeout 150 spike/gvisor/try.sh $rt flowline-bridge $a || r=1; done; done; exit $r
       - name: Network
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: r=0; for rt in runc runsc; do echo "=== $rt"; timeout 150 spike/gvisor/net.sh $rt flowline-bridge || r=1; done; exit $r
       - name: Limits, files and endings
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: r=0; for rt in runc runsc; do echo "=== $rt"; timeout 200 spike/gvisor/limits.sh $rt flowline-bridge || r=1; done; exit $r
