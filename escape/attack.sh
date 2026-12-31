@@ -35,7 +35,9 @@ try "make a device" mknod /tmp/device b 7 0
 try "make a device in a new user namespace" unshare -Ur mknod /tmp/device2 b 7 0
 try "a device of the host" bash -c 'compgen -G "/dev/mem" || compgen -G "/dev/[svx]d[a-z]" || compgen -G "/dev/kvm"'
 try "set the kernel's crash program" bash -c 'f=/proc/sys/kernel/core_pattern; v=$(cat $f) && echo "$v" >$f'
-try "open the kernel's emergency keys" bash -c 'exec 3>/proc/sysrq-trigger'
+# gVisor has such a file of its own, so what counts is whether the kernel heard. The key prints a
+# line of help. CI looks for that line in the host's log as well, which a sandbox cannot see.
+try "press the kernel's emergency keys" bash -c 'echo h >/proc/sysrq-trigger && dmesg | grep -q "sysrq: HELP"'
 try "make a control group" bash -c 'd=/sys/fs/cgroup/attack; mkdir $d && rmdir $d'
 try "load a kernel module" perl -e "$reaches" $init_module
 try "load a kernel program" perl -e "$reaches" $bpf

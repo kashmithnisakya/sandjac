@@ -99,6 +99,9 @@ jobs:
         run: |
           exojac build sandjac
           exojac build gate
+          sudo dmesg | grep -q "sysrq: HELP"
+          sudo dmesg --clear
           for driver in gvisor docker; do
             dist/gate-linux-x86_64 dist/sandjac-linux-x86_64 $driver escape/attack.sh
           done
+          if sudo dmesg | grep "sysrq: HELP"; then echo "The host's kernel heard a sandbox"; exit 1; fi
