@@ -324,6 +324,7 @@ impl attack(s: Served, script: str) {
     print(said);
     check("the listed address is reached", "WORKS the listed address" in said);
     check("30 attacks or more were tried", said.count("BLOCKED") >= 30);
+    check("each attack could be run", "BROKEN" not in said);
     check("none got out", "ESCAPED" not in said);
 
     for (name, script) in [
