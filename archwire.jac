@@ -1,13 +1,13 @@
 graph layers {
-    api
-        | core.keep
-        | core.spec
-        | drivers.base
-        | drivers.container
-        | drivers.engine
-        | drivers.fake
-        | drivers.pick
-        | gate;
+    """What starts, watches and removes a sandbox, one module per kind."""
+    layer drivers {
+        drivers.base | drivers.container | drivers.engine | drivers.fake | drivers.pick;
+    }
+
+    """The proxy that is a sandbox's only way out, a program of its own."""
+    layer egress { egress.door | egress.main; }
+
+    api | core.keep | core.spec | gate;
 }
 
 graph spaces {
@@ -22,13 +22,19 @@ graph spaces {
             | drivers.pick;
     }
 
+    space egress: native { entry egress.main; egress.door; }
+
     space gate: native { entry gate; }
 
     app sandjac { run sandjac; }
+    app egress { run egress; }
     app gate { run gate; }
 }
 
 graph import {
+    edge Asked: core.spec --> drivers;
+    edge Driven: drivers --> core.keep;
+
     include core.spec ++> drivers.fake | core.keep { Limits, SandboxFile }
     core.spec ++> drivers.base { Spec }
     core.spec ++> drivers.fake { Spec }
@@ -43,7 +49,8 @@ graph import {
     }
     core.spec ++> api { Spec }
     include core.spec ++> drivers.container { Limits }
-    core.spec ++> drivers.container { Spec, SandboxFile }
+    core.spec ++> drivers.container { Spec, SandboxFile, Reach }
+    egress.door ++> egress.main { keep_door }
     drivers.engine ++> drivers.container { Reply, engine, engine_json }
     drivers.base ++> drivers.container { Driver, Features, Started, Seen }
     drivers.container ++> drivers.pick { Container }

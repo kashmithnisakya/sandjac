@@ -128,9 +128,47 @@ test "starts that cannot work say why" {
         assert d.start("n", spec).why == "the image is not on this host";
         spec = asked("true");
         spec.command = ["/no/such/program"];
-        assert not d.start("n", spec).ok;
+        assert d.start("n", spec).ok;
+        assert ended(d, "n").exit_code == 127;
         d.stop("n");
         assert "no runtime" in Container(runtime="nope").start("n", asked("true")).why;
+        assert d.list_names() == [];
+    }
+}
+
+test "what a proxy is made with" {
+    made = proxy_of("a", [Reach(address="a.test:443", private=True)]);
+    host: dict[str, any] = made["HostConfig"];
+    assert host["Runtime"] == "runc" and host["ReadonlyRootfs"];
+    assert host["CapDrop"] == ["ALL"] and made["User"] == "65534:65534";
+    assert json.loads(made["Cmd"][0])[0]["private"] == True;
+    spec = asked("true");
+    spec.env = {"HTTP_PROXY": "mine"};
+    env = container_of("a", spec, "runsc", "10.0.0.2")["Env"];
+    assert "HTTP_PROXY=mine" in env and "https_proxy=http://egress:3128" in env;
+}
+
+test "a sandbox reaches what is listed, through its proxy, and leaves nothing" {
+    d = on_docker();
+    if can_run(d) {
+        ask = "exec 3<>/dev/tcp/egress/3128; printf 'CONNECT %s HTTP/1.1\\r\\n\\r\\n' "
+            "$1 >&3; head -1 <&3";
+        script = f"ask() {{ timeout 20 bash -c \"$ASK\" x $1; }}; "
+            "ask example.com:443; ask example.org:443; (exec 4<>/dev/tcp/1.1.1.1/443) "
+            "2>/dev/null && echo DIRECT; getent hosts example.com && echo DNS; echo "
+            "end";
+        spec = asked(script);
+        spec.command = ["/bin/bash", "-c", script];
+        spec.env = {"ASK": ask};
+        spec.egress = [Reach(address="example.com:443")];
+        got = d.start("e", spec);
+        assert got.ok, got.why;
+        ended(d, "e");
+        said = output("e");
+        assert "200 Connection" in said and "403 Forbidden" in said, said;
+        assert "DIRECT" not in said and "DNS" not in said and "end" in said, said;
+        assert d.list_names() == ["e"];
+        d.stop("e");
         assert d.list_names() == [];
     }
 }

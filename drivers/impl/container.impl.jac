@@ -32,12 +32,14 @@ impl packed(files: list[SandboxFile]) -> bytes {
     return held.getvalue();
 }
 
-impl container_of(name: str, spec: Spec, runtime: str) -> dict[str, any] {
+impl container_of(
+    name: str, spec: Spec, runtime: str, proxy: str = ""
+) -> dict[str, any] {
     most = spec.limits.processes;
     memory = spec.limits.memory_mb * 1048576;
     host: dict[str, any] = {
         "Runtime": runtime,
-        "NetworkMode": "none",
+        "NetworkMode": in_docker(name) if proxy else "none",
         "Init": True,
         "Memory": memory,
         "MemorySwap": memory,
@@ -55,9 +57,18 @@ impl container_of(name: str, spec: Spec, runtime: str) -> dict[str, any] {
         host["PidsLimit"] = 2 * most + SPARE_PROCESSES;
         host["Ulimits"] = [{"Name": "nproc", "Soft": most, "Hard": most}];
     }
+    env = {k: v for (k, v) in spec.env.items()};
+    if proxy {
+        host["ExtraHosts"] = ["egress:" + proxy];
+        for k in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            if k not in env {
+                env[k] = f"http://egress:{PROXY_PORT}";
+            }
+        }
+    }
     made: dict[str, any] = {
         "Image": spec.image,
-        "Env": [f"{k}={v}" for (k, v) in spec.env.items()],
+        "Env": [f"{k}={v}" for (k, v) in env.items()],
         "Labels": labels(name),
         "HostConfig": host,
     };
@@ -66,6 +77,97 @@ impl container_of(name: str, spec: Spec, runtime: str) -> dict[str, any] {
         made["Cmd"] = [];
     }
     return made;
+}
+
+impl egress_image -> str {
+    return os.environ.get("SANDJAC_EGRESS_IMAGE", "").strip() or "sandjac-egress";
+}
+
+impl proxy_of(name: str, rules: list[Reach]) -> dict[str, any] {
+    told = [
+        {"address": r.address, "private": r.private, "key_sha256": r.key_sha256}
+        for r in rules
+    ];
+    return {
+        "Image": egress_image(),
+        "Cmd": [json.dumps(told)],
+        "User": "65534:65534",
+        "Labels": labels(name),
+        "HostConfig": {
+            "Runtime": "runc",
+            "NetworkMode": in_docker(name) + ".out",
+            "ExtraHosts": ["host.docker.internal:host-gateway"],
+            "ReadonlyRootfs": True,
+            "Memory": 134217728,
+            "MemorySwap": 134217728,
+            "PidsLimit": 64,
+            "CapDrop": ["ALL"],
+            "SecurityOpt": ["no-new-privileges"],
+            "LogConfig": {
+                "Type": "local",
+                "Config": {"max-size": "1m", "max-file": "1", "compress": "false"},
+            },
+        },
+    };
+}
+
+impl must(r: Reply, what: str) -> Reply {
+    if not r.ok() {
+        raise OSError(f"{what} ({r.status})");
+    }
+    return r;
+}
+
+impl open_way_out(name: str, rules: list[Reach]) -> str {
+    net = in_docker(name);
+    door = net + ".egress";
+    closed = {
+        "Name": net,
+        "Internal": True,
+        "Labels": labels(name),
+        "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
+    };
+    must(engine_json("POST", "/networks/create", closed), "no network");
+    must(
+        engine_json(
+            "POST", "/networks/create", {"Name": net + ".out", "Labels": labels(name)}
+        ),
+        "no network",
+    );
+    must(
+        engine_json("POST", "/containers/create?name=" + door, proxy_of(name, rules)),
+        "no proxy, is its image on this host?",
+    );
+    must(
+        engine_json("POST", f"/networks/{net}/connect", {"Container": door}),
+        "the proxy cannot join the network",
+    );
+    must(engine("POST", f"/containers/{door}/start"), "the proxy did not start");
+    until = time.monotonic() + PROXY_SECONDS;
+    while b"ready" not in engine("GET", f"/containers/{door}/logs?stdout=1").body {
+        if time.monotonic() > until {
+            raise OSError("the proxy did not become ready");
+        }
+        time.sleep(0.02);
+    }
+    seen = must(engine("GET", f"/containers/{door}/json"), "no proxy").data();
+    address = str(seen["NetworkSettings"]["Networks"][net]["IPAddress"]);
+    if not address {
+        raise OSError("the proxy has no address");
+    }
+    return address;
+}
+
+impl remove(path: str) {
+    r = engine("DELETE", path);
+    if not is_gone(r) {
+        must(r, "Docker did not remove a part of the sandbox");
+    }
+}
+
+impl label_names(path: str) -> list[str] {
+    r = must(engine("GET", path + "filters=" + filters()), "Docker did not list");
+    return [str(row["Labels"][NAME_LABEL]) for row in r.data()];
 }
 
 impl docker_problem(runtime: str) -> str {
@@ -101,12 +203,19 @@ impl Container.start(name: str, spec: Spec) -> Started {
     if problem {
         return Started(ok=False, why=problem);
     }
+    proxy = "";
     if spec.egress {
-        return Started(ok=False, why="this host has no way out for a sandbox yet");
+        try {
+            proxy = open_way_out(name, spec.egress);
+        } except OSError as e {
+            return Started(ok=False, why=f"its way out cannot be opened: {e}");
+        }
     }
     box = in_docker(name);
     made = engine_json(
-        "POST", "/containers/create?name=" + box, container_of(name, spec, self.runtime)
+        "POST",
+        "/containers/create?name=" + box,
+        container_of(name, spec, self.runtime, proxy),
     );
     if is_gone(made) {
         return Started(ok=False, why="the image is not on this host");
@@ -150,13 +259,20 @@ impl Container.inspect(name: str) -> Seen {
 }
 
 impl Container.stop(name: str) {
-    engine("DELETE", f"/containers/{in_docker(name)}?force=1&v=1");
+    box = in_docker(name);
+    for path in [
+        f"/containers/{box}?force=1&v=1",
+        f"/containers/{box}.egress?force=1&v=1",
+        f"/networks/{box}",
+        f"/networks/{box}.out",
+    ] {
+        remove(path);
+    }
 }
 
 impl Container.list_names -> list[str] {
-    r = engine("GET", "/containers/json?all=1&filters=" + filters());
-    if not r.ok() {
-        raise OSError("Docker did not list its containers");
-    }
-    return sorted({str(row["Labels"][NAME_LABEL]) for row in r.data()});
+    return sorted({
+        *label_names("/containers/json?all=1&"),
+        *label_names("/networks?"),
+    });
 }

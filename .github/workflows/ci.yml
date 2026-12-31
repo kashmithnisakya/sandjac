@@ -38,7 +38,7 @@ jobs:
 
       - name: Check
         if: ${{ !cancelled() }}
-        run: exojac check sandjac && exojac check gate
+        run: exojac check sandjac && exojac check egress && exojac check gate
 
       - name: Test
         if: ${{ !cancelled() }}
@@ -78,6 +78,12 @@ jobs:
           sudo cp -r "$(dirname "$(find out -name runsc -type f | head -1)")/." /usr/local/bin/
           sudo /usr/local/bin/runsc install && sudo systemctl restart docker
           docker pull -q debian:13-slim
+
+      - name: Build the egress proxy's image
+        run: |
+          exojac build egress
+          docker build -q -f docker/egress.Dockerfile \
+            --build-arg PROGRAM=dist/egress-linux-x86_64 -t sandjac-egress .
 
       - name: Driver
         run: |
