@@ -1,0 +1,136 @@
+def on_docker -> Container {
+    os.environ["SANDJAC_INSTANCE"] = os.environ["EXOJAC_TEST_DIR"];
+    return Container(runtime=os.environ.get("SANDJAC_TEST_RUNTIME", "runc"));
+}
+
+def can_run(d: Container) -> bool {
+    if not os.environ.get("SANDJAC_TEST_DOCKER", "") {
+        return False;
+    }
+    assert docker_problem(d.runtime) == "", docker_problem(d.runtime);
+    return True;
+}
+
+def asked(script: str, processes: int = 64) -> Spec {
+    return Spec(
+        image="debian:13-slim",
+        isolation="container",
+        limits=Limits(memory_mb=128, cpus=1.0, processes=processes),
+        expires_in_seconds=60,
+        command=["/bin/sh", "-c", script],
+    );
+}
+
+def ended(d: Container, name: str) -> Seen {
+    for turn in range(400) {
+        seen = d.inspect(name);
+        if seen.state != "running" {
+            return seen;
+        }
+        time.sleep(0.05);
+    }
+    return Seen(state="running");
+}
+
+def output(name: str) -> str {
+    return engine(
+        "GET", f"/containers/{in_docker(name)}/logs?stdout=1&stderr=1"
+    ).body.decode("utf-8", "replace");
+}
+
+test "what a container is made with" {
+    spec = asked("true");
+    spec.env = {"A": "b"};
+    spec.capabilities = ["KILL"];
+    made = container_of("a", spec, "runsc");
+    host: dict[str, any] = made["HostConfig"];
+    assert host["CapDrop"] == ["ALL"] and host["CapAdd"] == ["KILL"];
+    assert host["SecurityOpt"] == ["no-new-privileges"];
+    assert host["NetworkMode"] == "none";
+    assert host["Memory"] == 134217728 and host["MemorySwap"] == host["Memory"];
+    assert host["PidsLimit"] == 384 and host["Ulimits"][0]["Hard"] == 64;
+    assert container_of("a", spec, "runc")["HostConfig"]["PidsLimit"] == 64;
+    assert "Ulimits" not in container_of("a", spec, "runc")["HostConfig"];
+    spec.command = [];
+    assert "Entrypoint" not in container_of("a", spec, "runc");
+}
+
+test "only gVisor is called gVisor" {
+    assert Container(runtime="runsc").features().isolation == "gvisor";
+    assert Container(runtime="runc").features().isolation == "container";
+}
+
+test "two servers do not share a name" {
+    os.environ["SANDJAC_INSTANCE"] = "one";
+    one = in_docker("a");
+    os.environ["SANDJAC_INSTANCE"] = "two";
+    assert in_docker("a") != one and one.endswith("-a");
+}
+
+test "a container's files, environment, user and exit code" {
+    d = on_docker();
+    if can_run(d) {
+        spec = asked("cat /run/job; stat -c ' %u %g %a ' /run/job; echo $WORD; exit 7");
+        spec.env = {"WORD": "there"};
+        spec.files = [
+            SandboxFile(
+                path="/run/job", content_base64="aGkg", mode="0400", uid=5, gid=6
+            ),
+        ];
+        d.stop("a");
+        got = d.start("a", spec);
+        assert got.ok, got.why;
+        seen = ended(d, "a");
+        said = output("a");
+        assert (seen.state, seen.exit_code) == ("exited", 7), str(seen) + said;
+        assert "5 6 400" in said and "there" in said, said;
+        assert d.list_names() == ["a"];
+        d.stop("a");
+        assert d.inspect("a").state == "gone" and d.list_names() == [];
+        d.stop("a");
+    }
+}
+
+test "a container is held to its limits" {
+    d = on_docker();
+    if can_run(d) {
+        hog = "x=$(head -c 400000000 /dev/zero | tr '\\0' a); echo took it";
+        assert d.start("m", asked(hog)).ok;
+        seen = ended(d, "m");
+        assert "took it" not in output("m") and seen.exit_code != 0, str(seen);
+        d.stop("m");
+        many = "for i in $(seq 200); do sleep 30 & done; echo done";
+        assert d.start("p", asked(many, 40)).ok;
+        ended(d, "p");
+        assert "ork" in output("p"), output("p");
+        d.stop("p");
+    }
+}
+
+test "a container has no capabilities, no network and no new privileges" {
+    d = on_docker();
+    if can_run(d) {
+        look = "grep -E 'CapEff|NoNewPrivs' /proc/self/status; ls /sys/class/net";
+        assert d.start("c", asked(look)).ok;
+        ended(d, "c");
+        said = output("c");
+        assert "0000000000000000" in said and "eth0" not in said, said;
+        assert "NoNewPrivs:\t1" in said, said;
+        d.stop("c");
+    }
+}
+
+test "starts that cannot work say why" {
+    d = on_docker();
+    if can_run(d) {
+        spec = asked("true");
+        spec.image = "sandjac-no-such-image";
+        assert d.start("n", spec).why == "the image is not on this host";
+        spec = asked("true");
+        spec.command = ["/no/such/program"];
+        assert not d.start("n", spec).ok;
+        d.stop("n");
+        assert "no runtime" in Container(runtime="nope").start("n", asked("true")).why;
+        assert d.list_names() == [];
+    }
+}

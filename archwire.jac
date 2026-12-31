@@ -1,10 +1,25 @@
 graph layers {
-    api | core.keep | core.spec | drivers.base | drivers.fake | drivers.pick | gate;
+    api
+        | core.keep
+        | core.spec
+        | drivers.base
+        | drivers.container
+        | drivers.engine
+        | drivers.fake
+        | drivers.pick
+        | gate;
 }
 
 graph spaces {
     space sandjac: native {
-        api | core.keep | core.spec | drivers.base | drivers.fake | drivers.pick;
+        api
+            | core.keep
+            | core.spec
+            | drivers.base
+            | drivers.container
+            | drivers.engine
+            | drivers.fake
+            | drivers.pick;
     }
 
     space gate: native { entry gate; }
@@ -27,6 +42,11 @@ graph import {
         copied,
     }
     core.spec ++> api { Spec }
+    include core.spec ++> drivers.container { Limits }
+    core.spec ++> drivers.container { Spec, SandboxFile }
+    drivers.engine ++> drivers.container { Reply, engine, engine_json }
+    drivers.base ++> drivers.container { Driver, Features, Started, Seen }
+    drivers.container ++> drivers.pick { Container }
     drivers.base ++> drivers.fake { Driver, Features, Started, Seen }
     drivers.base ++> drivers.pick { Driver }
     drivers.base ++> core.keep { Features, Seen }

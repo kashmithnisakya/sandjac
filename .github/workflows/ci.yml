@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
 
 permissions:
@@ -50,3 +50,38 @@ jobs:
         run: |
           exojac build
           dist/gate-linux-x86_64 dist/sandjac-linux-x86_64
+
+  gvisor:
+    name: gVisor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GVISOR: release-20261231.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install exojac
+        run: |
+          curl -fsSL "https://github.com/exojac/exojac/releases/download/v$EXOJAC_VERSION/install.sh" \
+            | bash -s -- --version "$EXOJAC_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install gVisor
+        run: |
+          cd "$(mktemp -d)"
+          at="https://github.com/google/gvisor/releases/download/$GVISOR"
+          curl -fsSLO "$at/gvisor-x86_64.tar.zstd" -O "$at/SHA256SUMS"
+          sha256sum -c --ignore-missing SHA256SUMS
+          mkdir out && tar --zstd -xf gvisor-x86_64.tar.zstd -C out
+          sudo cp -r "$(dirname "$(find out -name runsc -type f | head -1)")/." /usr/local/bin/
+          sudo /usr/local/bin/runsc install && sudo systemctl restart docker
+          docker pull -q debian:13-slim
+
+      - name: Driver
+        run: |
+          for runtime in runsc runc; do
+            echo "=== $runtime"
+            SANDJAC_TEST_DOCKER=1 SANDJAC_TEST_RUNTIME=$runtime exojac test drivers/container.jac
+          done
