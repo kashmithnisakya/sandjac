@@ -47,6 +47,6 @@ jobs:
           truncate -s 4G disk.ext4; time sudo mkfs.ext4 -q -F -d root disk.ext4; sudo chown $USER disk.ext4
       - name: A microVM driven from exojac
         run: |
-          sudo chmod 666 /dev/kvm; cd /tmp/vm; mkdir run
-          timeout 240 ./host ./firecracker vmlinux disk.ext4 run $GITHUB_WORKSPACE/spike/gvisor/agent.mjs; r=$?
+          sudo chmod 666 /dev/kvm; cd /tmp/vm; mkdir run; r=0
+          timeout 120 ./host ./firecracker vmlinux disk.ext4 run $GITHUB_WORKSPACE/spike/gvisor/agent.mjs || r=$?
           echo "exit $r"; echo "--- console"; tail -40 run/one.log; echo "--- after the resume"; tail -15 run/two.log 2>/dev/null; ls -lh run; exit $r

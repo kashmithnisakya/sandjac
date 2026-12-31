@@ -151,7 +151,7 @@ async def work(program: str, kernel: str, disk: str, folder: str, agent: str) {
 
     got = await run(v, "sh", "-c", "uname -r; id -u; cat /proc/1/comm; ls /sys/class/net; exit 7");
     check("a command, its output and exit code", got["code"] == 7, str(got["out"]).replace("\n", " "));
-    got = await run(v, "sh", "-c", "(sleep 0.1 &) ; (sleep 0.1 &); sleep 2; ps -eo stat= 2>/dev/null | grep -c Z || grep -l '^State:.Z' /proc/[0-9]*/status 2>/dev/null | wc -l");
+    got = await run(v, "sh", "-c", "(sleep 0.1 &) ; (sleep 0.1 &); sleep 2; grep -l '^State:.Z' /proc/[0-9]*/status 2>/dev/null | wc -l");
     check("orphans are collected", str(got["out"]).strip() == "0", str(got["out"]) + " left over");
 
     connect = "const n=require('net');const s=n.connect(3128,'127.0.0.1',()=>s.write('CONNECT '+process.argv[1]+' HTTP/1.1\\r\\n\\r\\n'));s.once('data',d=>{console.log(String(d).split(' ')[1]);process.exit()})";
@@ -170,6 +170,7 @@ async def work(program: str, kernel: str, disk: str, folder: str, agent: str) {
     }
     await run(v, "sh", "-c", "umask 077; echo hidden > /run/flowline/secret; chown bridge /run/flowline/secret; chmod 644 /opt/agent.mjs");
     for which in ["claude", "codex"] {
+        await run(v, "rm", "-rf", "/work/demo", "/work/made.txt");
         t = time.monotonic();
         got = await run(
             v, "setpriv", "--reuid", "bridge", "--regid", "bridge", "--init-groups",
@@ -180,7 +181,7 @@ async def work(program: str, kernel: str, disk: str, folder: str, agent: str) {
         check(f"{which} works in the VM, in " + since(t), got["code"] == 0 and f"PASS {which}" in str(got["out"]), str(got["out"])[-300:] if got["code"] == 0 else str(got["out"]));
     }
 
-    await run(v, "sh", "-c", "echo kept > /tmp/before; (sleep 600 & echo $! > /tmp/pid)");
+    await run(v, "sh", "-c", "echo kept > /tmp/before; sleep 600 >/dev/null 2>&1 & echo $! > /tmp/pid");
     t = time.monotonic();
     await api(a, "PATCH", "/vm", {"state": "Paused"});
     await api(a, "PUT", "/snapshot/create", {
