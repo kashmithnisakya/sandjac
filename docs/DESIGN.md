@@ -1,6 +1,7 @@
 # Sandjac: design
 
-*Draft 2, 31 December 2026: corrected while building the first part of v0.1.*
+*31 December 2026.* The goals, what is still to be built, and the open questions. For the code as it is
+now, read the [architecture](architecture/README.md) and the [API](api/README.md).
 
 Sandjac is an open-source sandbox host, written in Jac with
 [exojac](https://github.com/exojac/exojac). A program asks it over HTTP for a sandbox, an
@@ -49,94 +50,16 @@ flowchart LR
 | **Egress proxy** | The only way out. Starts from Flowline's `bridge/egress.jac` |
 | **Guest agent** | Runs inside the sandbox from v0.3: commands and files, and later the VM's start-up |
 
-The server, the proxy and the guest agent are separate programs of one project. exojac keeps records on
-disk only for a program that does nothing but serve, so they cannot be modes of one.
+These are [separate programs](decisions/0003-separate-programs.md) of one project.
 
 ## 3. API
 
+The [API reference](api/README.md) has what is built. Still to come:
+
 | Request | Does | From |
 | --- | --- | --- |
-| `PUT /v1/sandboxes/{name}` | Creates it, or answers the one already there | v0.1 |
-| `GET /v1/sandboxes/{name}` | State, exit code, expiry | v0.1 |
-| `GET /v1/sandboxes` | Lists them | v0.1 |
-| `POST /v1/sandboxes/{name}/extend` | Moves the expiry | v0.1 |
-| `DELETE /v1/sandboxes/{name}` | Stops and removes it; safe to repeat | v0.1 |
-| `GET /v1/host` | Drivers, isolation levels, features, free room | v0.1 |
 | Run a command, stream its output, read and write files | Uses the guest agent | v0.3 |
-| `POST /v1/sandboxes/{name}/pause` and `/resume` | VM driver only | v0.5 |
-
-### Creating a sandbox
-
-```json
-{
-  "image": "flowline-bridge@sha256:…",
-  "isolation": "gvisor",
-  "command": [],
-  "env": {"LANG": "C.UTF-8"},
-  "files": [
-    {"path": "/run/flowline/job.json", "content_base64": "…",
-     "mode": "0400", "uid": 10001, "gid": 10001}
-  ],
-  "limits": {"memory_mb": 4096, "cpus": 2, "processes": 512},
-  "capabilities": ["SETUID", "SETGID", "SETPCAP", "KILL"],
-  "expires_in_seconds": 5400,
-  "egress": [
-    {"address": "flowline.example.com:443", "private": true},
-    {"address": "github.com:443", "key_sha256": "…"},
-    {"address": "api.anthropic.com:443", "key_sha256": "…"}
-  ]
-}
-```
-
-- **`name` is the caller's.** A retry after a lost reply cannot start a second sandbox. The same
-  name with a different request is refused. File contents, environment values and egress keys are not
-  compared, since they may be secrets.
-- **`isolation` is a minimum:** `container`, `gvisor` or `vm`, in that order. There is no default,
-  so nobody gets a weaker level by accident. `none` accepts the fake driver, for tests.
-- **An unknown field is refused,** so a misspelled limit is never taken for no limit.
-- **`files` may hold secrets.** They are never logged or saved in a record. An empty `command` uses
-  the image's own.
-- **`capabilities`** starts empty. The host has a list of the ones it permits.
-- **`limits.disk_mb`** is accepted only by a driver that can enforce it.
-- **`egress`** is empty by default. `private` permits an address on a private network. `key_sha256`
-  means only a process holding that key may use the address.
-
-### States
-
-```mermaid
-stateDiagram-v2
-    [*] --> starting
-    starting --> running
-    starting --> failed
-    starting --> stopping: stop or expiry
-    running --> stopping: exit, stop or expiry
-    stopping --> ended: removed
-    running --> ended: lost
-    running --> paused: v0.5
-    paused --> running
-    paused --> ended
-    failed --> [*]
-    ended --> [*]
-```
-
-A finished sandbox's record stays for an hour, so a caller can read why it ended.
-
-A create answers at once with `starting`; the caller reads the state until it is `running`. Room is held
-until a sandbox is really removed, not only asked to stop.
-
-### Replies
-
-A sandbox is answered as `{"sandbox": {...}}`, and a refusal as
-`{"problem": {"code": "...", "message": "..."}}`:
-
-| Status | Codes |
-| --- | --- |
-| 400 | `invalid` |
-| 403 | A missing or wrong key (exojac's own reply) |
-| 404 | `not_found` |
-| 409 | `name_taken`, `busy`, `ended` |
-| 422 | `isolation_unavailable`, `limit_unavailable` |
-| 503 | `full` |
+| `POST /v1/sandboxes/{name}/pause` and `/resume` | VM driver only. Adds the state `paused` | v0.5 |
 
 ### What exojac's server means for the API
 
@@ -149,18 +72,8 @@ A sandbox is answered as `{"sandbox": {...}}`, and a refusal as
 
 ## 4. Drivers
 
-```jac
-obj Driver {
-    def features -> Features abst;
-    def start(name: str, spec: Spec) -> Started abst;
-    def inspect(name: str) -> Seen abst;
-    def stop(name: str) abst;
-    def list_names -> list[str] abst;
-}
-```
-
-`inspect` separates "gone" from "the driver did not answer", so a Docker
-hiccup is never read as a dead sandbox.
+[drivers/base.jac](../drivers/base.jac) is the interface. `inspect` separates "gone" from "the driver did
+not answer", so a Docker hiccup is never read as a dead sandbox.
 
 | | Fake | Container | Container + gVisor | Firecracker |
 | --- | --- | --- | --- | --- |
@@ -237,18 +150,11 @@ settings have no network, which is also true of Flowline's sandbox today.
 
 ## 5. Records and recovery
 
-Records live in exojac's own graph store (SQLite): name, driver, state, expiry, exit code, limits,
-and a digest of the request without its secrets. They never hold file contents, environment values
-or keys.
+Built: see the [lifecycle](architecture/lifecycle.md). Two parts wait for a real driver:
 
-| Event | What happens |
-| --- | --- |
-| Sandjac restarts | It lists what each driver has, picks up known sandboxes, and removes labelled ones with no record |
-| A caller disappears | Its sandboxes end at their expiry |
-| A start fails halfway | The driver removes everything it made |
-| The host is full | The create is refused with `full`. Sandjac has no queue; callers have their own |
-
-Room is counted from the memory and disk promised to sandboxes, not what they use now.
+- **Each server labels what it makes.** Two servers on one Docker must not remove each other's sandboxes
+  as strays.
+- **Disk counts as room** once a driver can limit it.
 
 ## 6. Security
 
@@ -299,7 +205,7 @@ sandjac/
   egress/    the proxy (to come)
   guest/     the agent inside a sandbox (v0.3)
   client/    a small Jac client (v0.3)
-  docs/      this design
+  docs/      architecture, API, decisions and this design
 ```
 
 - **Rules:** exojac's own, as in Flowline: bodies in `impl/`, explanations in `notes/`, wiring in

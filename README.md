@@ -4,7 +4,7 @@ An open-source sandbox host for running untrusted code, such as AI coding agents
 [Jac](https://www.jaseci.org/) with [exojac](https://github.com/exojac/exojac).
 
 > **Status: early.** The API, the records and a fake driver for tests work. Nothing here isolates
-> code yet: the Docker driver comes next. Start with the [design](docs/DESIGN.md).
+> code yet: the Docker driver comes next. Start with the [architecture](docs/architecture/README.md).
 
 ## What it will do
 
@@ -12,6 +12,11 @@ An open-source sandbox host for running untrusted code, such as AI coding agents
 - Offer several levels of isolation behind that API: Docker, gVisor and Firecracker VMs.
 - Let a sandbox reach only the addresses its caller lists.
 - Refuse a request it cannot meet, instead of giving weaker isolation.
+
+## Documentation
+
+[Architecture](docs/architecture/README.md) · [API](docs/api/README.md) ·
+[Decisions](docs/decisions/README.md) · [Design and plan](docs/DESIGN.md)
 
 ## Plan
 
