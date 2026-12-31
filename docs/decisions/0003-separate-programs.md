@@ -1,6 +1,7 @@
 # 0003: The server, the proxy and the guest agent are separate programs
 
-**Status:** agreed, 31 December 2026. Only the server exists.
+**Status:** the server and the proxy are built, 31 December 2026. The guest agent comes with VMs: see
+[0006](0006-commands-through-docker-exec.md).
 
 ## Context
 

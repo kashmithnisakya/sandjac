@@ -8,7 +8,7 @@ import subprocess;
 import tempfile;
 import time;
 import threading;
-import from queue { SimpleQueue }
+import from queue { Queue, SimpleQueue }
 
 glob children: threading.ConcurrentDict[str, int] = threading.ConcurrentDict[str, int](),
      codes: threading.ConcurrentDict[str, int] = threading.ConcurrentDict[str, int](),
@@ -32,5 +32,6 @@ obj Fake(Driver) {
     def start(name: str, spec: Spec) -> Started;
     def inspect(name: str) -> Seen;
     def stop(name: str);
+    def run(name: str, c: Command, out: Queue[tuple[str, bytes]]) -> Ran;
     def list_names -> list[str];
 }

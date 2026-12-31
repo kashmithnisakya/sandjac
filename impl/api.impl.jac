@@ -80,3 +80,55 @@ impl delete_sandbox(asked: Request, name: str) -> Response {
 impl get_host(asked: Request) -> Response {
     return said(200, encode(host_view()));
 }
+
+impl told_done(d: Done) -> Response {
+    if d.problem is not None {
+        return said(STATUS[d.problem.code], {"problem": encode(d.problem)});
+    }
+    if d.command is not None {
+        return said(200, {"command": encode(d.command)});
+    }
+    return said(200, {"file": encode(d.file)});
+}
+
+impl post_command(asked: Request, name: str) -> Response {
+    try {
+        given = body_of(asked);
+        c = decode[Command](given);
+        extra = unread(given, encode(c));
+        if extra {
+            return told(refused("invalid", f"{extra}: no such field"));
+        }
+        if not c.stream {
+            return told_done(run_command(name, c));
+        }
+        problem = command_check(name, c);
+        if problem is not None {
+            return told_done(Done(problem=problem));
+        }
+        return Response(ctype="text/event-stream", events=run_events(name, c));
+    } except CodecError as e {
+        return told(refused("invalid", str(e)));
+    }
+}
+
+impl put_file(asked: Request, name: str) -> Response {
+    try {
+        given = body_of(asked);
+        f = decode[SandboxFile](given);
+        extra = unread(given, encode(f));
+        if extra {
+            return told(refused("invalid", f"{extra}: no such field"));
+        }
+        return told_done(write_file(name, f));
+    } except CodecError as e {
+        return told(refused("invalid", str(e)));
+    }
+}
+
+impl get_file(asked: Request, name: str) -> Response {
+    given = parse_qs(asked.query);
+    return told_done(
+        read_file(name, given.get("path", [""])[0], given.get("user", [""])[0])
+    );
+}

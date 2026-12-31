@@ -10,6 +10,9 @@ since 1970.
 | [`GET /v1/sandboxes`](#read) | All of them, by name | 200 |
 | [`POST /v1/sandboxes/{name}/extend`](#extend) | Moves its expiry | 200 |
 | [`DELETE /v1/sandboxes/{name}`](#delete) | Stops and removes it | 200 |
+| [`POST /v1/sandboxes/{name}/commands`](#commands) | Runs a command in it | 200 |
+| [`PUT /v1/sandboxes/{name}/files`](#files) | Writes a file in it | 200 |
+| [`GET /v1/sandboxes/{name}/files`](#files) | Reads a file in it | 200 |
 | [`GET /v1/host`](#host) | The driver, and the free room | 200 |
 
 [Design, section 3](../DESIGN.md#3-api) has the requests still to come.
@@ -21,8 +24,8 @@ since 1970.
 ```json
 {
   "image": "debian:13",
-  "isolation": "none",
-  "command": ["/bin/sh", "-c", "cat work/task.txt"],
+  "isolation": "gvisor",
+  "command": ["/bin/sh", "-c", "cat /work/task.txt"],
   "env": {"LANG": "C.UTF-8"},
   "files": [{"path": "/work/task.txt", "content_base64": "aGVsbG8K", "mode": "0400"}],
   "limits": {"memory_mb": 512, "cpus": 1, "processes": 64},
@@ -61,8 +64,7 @@ It answers at once with `starting`. [Read](#read) the sandbox until it is `runni
 
 > **The fake driver** ignores `image`, `capabilities`, `egress`, the files' owners, and every limit but
 > the expiry. It needs a `command`, which starts in the sandbox's own folder. Files go under that
-> folder too, so the command above reads `work/task.txt` where a real sandbox would read
-> `/work/task.txt`.
+> folder too, so the command above would read `work/task.txt`. It runs no commands afterwards.
 
 ## Read
 
@@ -73,8 +75,8 @@ It answers at once with `starting`. [Read](#read) the sandbox until it is `runni
   "sandbox": {
     "name": "job-1",
     "state": "ended",
-    "driver": "fake",
-    "isolation": "none",
+    "driver": "gvisor",
+    "isolation": "gvisor",
     "made_at": 1798701271,
     "expires_at": 1798701871,
     "reason": "exited",
@@ -106,19 +108,84 @@ field is ignored here.
 It answers with `stopping`, and the sandbox is removed soon after. It is safe to repeat. The record stays
 for an hour.
 
+## Commands
+
+`POST /v1/sandboxes/job-1/commands`
+
+```json
+{
+  "command": ["python3", "-c", "print(1 + 1)"],
+  "env": {"LANG": "C.UTF-8"},
+  "cwd": "/work",
+  "user": "1000:1000",
+  "stdin_base64": "",
+  "timeout_seconds": 60,
+  "stream": false
+}
+```
+
+| Field | Required | Rule |
+| --- | --- | --- |
+| `command` | Yes | A program and its arguments. No shell reads them |
+| `env` | | As in a create |
+| `cwd` | | An absolute path. The image's own if left out |
+| `user` | | A name or number, and may have `:` and a group's number. The image's own if left out |
+| `stdin_base64` | | Its input, in base64 |
+| `timeout_seconds` | | 1 to 3600. 60 if left out |
+| `stream` | | `true` sends the output as it is made |
+
+```json
+{
+  "command": {
+    "exit_code": 0, "timed_out": false, "why": "",
+    "stdout_base64": "Mgo=", "stderr_base64": "", "truncated": false
+  }
+}
+```
+
+- `exit_code` is `null` if it ran out of time. `truncated` says that more than 1 MiB of either output came,
+  and the rest was dropped.
+- **Streamed,** the reply is `text/event-stream`: events `stdout` and `stderr` with `data_base64`, then
+  one `end` with `exit_code`, `timed_out` and `why`. Nothing is dropped.
+- At its time the command and its process group are killed. What it moved to another group goes on until
+  the sandbox ends. So does a command whose caller has gone, until its time.
+- The image needs `timeout`, and for files `sh` and `cat`. Debian, Ubuntu and Alpine have them.
+
+## Files
+
+`PUT /v1/sandboxes/job-1/files` takes one file, as in a create, and replaces what is there:
+
+```json
+{"path": "/work/a.txt", "content_base64": "aGVsbG8K", "mode": "0644", "uid": 1000, "gid": 1000}
+```
+
+`GET /v1/sandboxes/job-1/files?path=/work/a.txt&user=1000` answers with its content:
+
+```json
+{"file": {"path": "/work/a.txt", "size": 6, "content_base64": "aGVsbG8K"}}
+```
+
+- It is written as its `uid`, and read as `user`, the image's own if left out. **Root in a sandbox may
+  not pass over a file's mode**, so name the user who may write or read it.
+- Missing folders are made. A write that fails leaves the old file.
+- A file is read up to 10 MiB. A write is held by the 16 MiB a body may have.
+
 ## Host
 
 `GET /v1/host`
 
 ```json
 {
-  "features": {"driver": "fake", "isolation": "none", "disk_limit": false, "pause": false},
+  "features": {
+    "driver": "gvisor", "isolation": "gvisor",
+    "disk_limit": false, "pause": false, "commands": true
+  },
   "total": {"sandboxes": 64, "memory_mb": 12288},
   "free": {"sandboxes": 63, "memory_mb": 11776}
 }
 ```
 
-`features` is `null` if the host has no driver. Free room counts the memory promised to sandboxes, not
+`commands` says whether it can run [commands](#commands). `features` is `null` if the host has no driver. Free room counts the memory promised to sandboxes, not
 what they use.
 
 ## Errors
@@ -132,9 +199,15 @@ what they use.
 | 400 | `invalid` | The request is wrong. `message` says how | After changing it |
 | 403 | exojac's own reply | The key is missing or wrong | With the right key |
 | 404 | `not_found` | No sandbox of this name | |
+| 404 | `no_file` | No file at this path | |
 | 409 | `name_taken` | Another request made this name's sandbox | With another name |
 | 409 | `busy` | The last sandbox of this name is still being removed | Soon |
 | 409 | `ended` | It has ended or is stopping, so it cannot be extended | |
+| 409 | `not_running` | It is starting or has ended, so nothing can run in it | Once it is `running` |
+| 413 | `too_large` | The file is over 10 MiB | |
+| 422 | `file_failed` | This user may not read or write the file, or its disk is full | As another user |
+| 422 | `commands_unavailable` | The host's driver runs no commands | On another host |
 | 422 | `isolation_unavailable` | The host cannot isolate this well, or has no driver | On another host |
 | 422 | `limit_unavailable` | The host cannot enforce this limit | Without it, or on another host |
-| 503 | `full` | No room now. Sandjac has no queue | Later |
+| 502 | `command_failed` | The driver could not run it. `message` says why | |
+| 503 | `full` | No room, or 32 commands are running. Sandjac has no queue | Later |

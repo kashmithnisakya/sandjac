@@ -1,6 +1,6 @@
 # 0004: A sandbox's only way out is a proxy
 
-**Status:** agreed, 31 December 2026. Not built yet.
+**Status:** built for containers, 31 December 2026
 
 ## Context
 

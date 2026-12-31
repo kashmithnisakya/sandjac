@@ -47,8 +47,8 @@ flowchart LR
 | **API** | Checks the key and the request |
 | **Core** | Keeps records, decides whether there is room, ends expired sandboxes, cleans up after a restart |
 | **Driver** | Starts, inspects and stops one kind of sandbox |
-| **Egress proxy** | The only way out. Starts from Flowline's `bridge/egress.jac` |
-| **Guest agent** | Runs inside the sandbox from v0.3: commands and files, and later the VM's start-up |
+| **Egress proxy** | The only way out |
+| **Guest agent** | Runs inside a VM: its start-up, commands and files |
 
 These are [separate programs](decisions/0003-separate-programs.md) of one project.
 
@@ -58,14 +58,13 @@ The [API reference](api/README.md) has what is built. Still to come:
 
 | Request | Does | From |
 | --- | --- | --- |
-| Run a command, stream its output, read and write files | Uses the guest agent | v0.3 |
-| `POST /v1/sandboxes/{name}/pause` and `/resume` | VM driver only. Adds the state `paused` | v0.5 |
+| `POST /v1/sandboxes/{name}/pause` and `/resume` | VM driver only. Adds the state `paused` | Step 7 |
 
 ### What exojac's server means for the API
 
 | Fact | Decision |
 | --- | --- |
-| An untagged endpoint takes only the deployment key (`x-jac-key`) | Use it as the API key in v0.1 |
+| An untagged endpoint takes only the deployment key (`x-jac-key`) | It is the API key |
 | A route can take the whole request and give the whole reply | Every route does, which gives real status codes and allows streaming |
 | A request body is at most 16 MiB | Larger files are sent in parts |
 | At most 256 calls run at once, and a stream holds one | Limit open streams, and keep room for stop requests |
@@ -80,33 +79,19 @@ not answer", so a Docker hiccup is never read as a dead sandbox.
 | Isolation level | none | `container` | `gvisor` | `vm` |
 | Kernel | host's | host's | gVisor's, in user space | its own |
 | Disk limit | no | not by default | not by default | yes |
-| Pause and resume | no | no | not planned | v0.5 |
+| Pause and resume | no | no | not planned | step 7 |
 | Needs | nothing | Docker 28+ | Docker 28+, `runsc` | Linux with KVM |
-| Used for | tests | trusted teams, Mac development | untrusted code | untrusted code |
+| Used for | tests | development only | untrusted code | untrusted code |
 
 The fake driver runs commands as plain processes. It needs `SANDJAC_ALLOW_FAKE=1` as well as
 `SANDJAC_DRIVER=fake`, and `/v1/host` reports it.
 
-### 4.1 Container driver (v0.1, gVisor in v0.2)
+### 4.1 Container driver
 
-This is Flowline's `docker_steps`, made generic. It keeps:
+Built: see [deployment](architecture/deployment.md). Kata Containers could be added the same way. It is
+left out because Firecracker covers `vm`.
 
-- one internal network per sandbox, plus a second one that only its proxy joins;
-- all capabilities dropped except those listed, `no-new-privileges`, and memory, CPU and process
-  limits;
-- files copied in before the start, images never pulled during a start, and labels for cleaning up.
-
-Two changes:
-
-1. **The proxy is reached without Docker's DNS.** Start the proxy, read its address on the internal
-   network, and pass `--add-host=egress:<address>` to the sandbox. gVisor is known to have trouble
-   with Docker's built-in DNS, so this avoids the question. It works on Docker's normal runtime
-   (section 10); gVisor is to be confirmed in v0.2.
-2. **`--runtime=runsc`** when `gvisor` is asked for.
-
-Kata Containers could be added the same way. It is left out because Firecracker covers `vm`.
-
-### 4.2 VM driver (v0.4)
+### 4.2 VM driver (step 6)
 
 ```mermaid
 flowchart LR
@@ -133,7 +118,7 @@ settings have no network, which is also true of Flowline's sandbox today.
 - **Versions:** Firecracker 1.19 with a 6.18 kernel on both sides, pinned by checksum. Firecracker's
   minimum support date for a 6.1 guest passed in September 2026.
 
-### 4.3 Pause, resume and fast starts (v0.5)
+### 4.3 Pause, resume and fast starts (step 7)
 
 | Use | How | Rule |
 | --- | --- | --- |
@@ -150,11 +135,8 @@ settings have no network, which is also true of Flowline's sandbox today.
 
 ## 5. Records and recovery
 
-Built: see the [lifecycle](architecture/lifecycle.md). Two parts wait for a real driver:
-
-- **Each server labels what it makes.** Two servers on one Docker must not remove each other's sandboxes
-  as strays.
-- **Disk counts as room** once a driver can limit it.
+Built: see the [lifecycle](architecture/lifecycle.md). One part waits for the VM driver: **disk counts as
+room** once a driver can limit it.
 
 ## 6. Security
 
@@ -173,9 +155,9 @@ host's administrator.
 
 - **Sandjac effectively has root:** access to Docker is equal to root, and `jailer` needs it. Run it
   on a machine with nothing else on it, and never beside the caller's database.
-- **TLS** comes from a reverse proxy in v0.1. Sandjac listens on `127.0.0.1` by default.
-- **`env` is visible in `docker inspect`.** Secrets belong in `files`, and the docs must say so.
-- **Every driver passes the same escape tests** before release, based on Flowline's sandbox review.
+- **TLS** comes from a reverse proxy. Sandjac listens on `127.0.0.1` by default.
+- **`env` is visible in `docker inspect`.** Secrets belong in `files`.
+- **Every driver passes the same [escape tests](architecture/deployment.md#escape-tests)** before release.
 - The repository needs a `SECURITY.md` with a private way to report problems.
 
 ## 7. Flowline as the first user
@@ -191,7 +173,7 @@ host's administrator.
 | Rewrites a local address to `host.docker.internal` | Same idea, for a server on the sandbox's own machine |
 
 The bridge, its image, git and the model keys stay in Flowline. Its Docker host stays until Sandjac
-has passed the same tests. Flowline on Kubernetes then needs only Sandjac's address and key.
+has run real work for a while. Flowline on Kubernetes then needs only Sandjac's address and key.
 
 ## 8. Repository
 
@@ -200,11 +182,12 @@ sandjac/
   jac.toml  archwire.jac
   api.jac    the HTTP API
   core/      the request's checks; records, room, expiry, recovery
-  drivers/   the interface, fake; later container and firecracker
+  drivers/   the interface, fake, container; later firecracker
   gate.jac   drives the built server over HTTP
-  egress/    the proxy (to come)
-  guest/     the agent inside a sandbox (v0.3)
-  client/    a small Jac client (v0.3)
+  escape/    the attacks, and the check that they work
+  egress/    the proxy
+  docker/    the proxy's image
+  guest/     the agent inside a VM (step 6)
   docs/      architecture, API, decisions and this design
 ```
 
@@ -217,40 +200,37 @@ sandjac/
 
 ## 9. Milestones
 
-| Version | Delivers | Done when |
-| --- | --- | --- |
-| **Spike** | A hand-built Firecracker VM, driven by a small exojac program | It boots, answers over vsock, and an HTTPS request passes through the vsock proxy |
-| **v0.1** | API, core, container driver, proxy | A real Flowline run finishes through it; killing Sandjac mid-run leaves nothing behind |
-| **v0.2** | gVisor, escape tests, Kubernetes guide | The escape tests pass on gVisor; Flowline in a cluster completes a run |
-| **v0.3** | Guest agent: commands, output, files; Jac client | A program can run a command and read its output and files, with no custom image |
-| **v0.4** | Firecracker driver | The same driver and escape tests pass, and a disk limit holds |
-| **v0.5** | Pause, resume, fast starts | A paused run continues correctly; no secret is found in a fast-start snapshot |
-
-The spike comes first because v0.4 and v0.5 depend on it. If it fails, v0.1 to v0.3 are still useful.
+| Step | Delivers | Done when | |
+| --- | --- | --- | --- |
+| **1** | Docker driver with gVisor | Sandboxes start, stay within limits and leave nothing behind | Built |
+| **2** | Egress proxy | Only listed addresses are reached | Built |
+| **3** | Escape tests | Every attack is blocked | Built |
+| **4** | Flowline on Sandjac | A Flowline run finishes through it | Built, with a scripted agent in place of a model |
+| **5** | Commands and files | A program can run a command and read its output and files | Built |
+| **6** | Firecracker driver | The same driver and escape tests pass, and a disk limit holds | |
+| **7** | Pause, resume, fast starts | A paused run continues correctly; no secret is found in a fast-start snapshot | |
 
 ## 10. Checked, and still open
 
-**Checked on 31 December 2026**
+**Checked on 31 December 2026,** on GitHub's x86-64 machines, with Flowline's image
 
-- An exojac 0.8.11 program containing Unix socket, vsock and `ioctl` calls **compiles** for Linux on
-  x86-64 and ARM, and the ARM one starts on Linux. The calls themselves have not been run.
-- The driver interface in section 4 compiles, with a fake driver behind it.
-- **Reaching the proxy by address works** on Docker 29 with the normal runtime, using Flowline's bridge
-  image: a listed address connected, an unlisted one got `403`, and a direct connection had no route.
-- The exojac test program is about 20 MB and dynamically linked to glibc. So **images need glibc**: Debian and
-  Ubuntu are fine, Alpine is not.
-- Firecracker's vsock and snapshot behaviour above is from its current documentation.
+- Claude's and Codex's agents and the two-user setup work in gVisor and in a Firecracker VM.
+- A VM driven from exojac starts in 0.8 s, with an exojac program as its first process. It reaches only
+  listed addresses over vsock, and clones 76 MB from GitHub in about 1.2 s.
+- Saving a VM with 2 GB of memory took 11.5 s, and resuming it 0.06 s. **Step 7 needs a faster save.**
+- GitHub's machines have KVM, so CI can test the Firecracker driver.
+- An exojac program needs glibc: Debian and Ubuntu are fine, Alpine is not. This holds for the guest
+  agent, not for containers.
 
 **To find out**
 
 | Question | Where |
 | --- | --- |
-| Do Claude's and Codex's agents, and the two-user setup, work under gVisor? | v0.2 |
-| Can exojac's program be a VM's first process, with the mounts and signals that needs? | Spike |
-| Is the vsock proxy fast enough for large git clones? | Spike |
-| How fast are cold and snapshot starts? No target is set until measured | v0.4, v0.5 |
-| Can CI run Firecracker, or is a dedicated KVM machine needed? | Before v0.4 |
+| Agents with a real model for a long run, and a push and a pull request, through Sandjac | Before Flowline relies on it |
+| Many sandboxes at once, and ARM servers | Before Flowline relies on it |
+| Flowline in a cluster, with Sandjac on a machine beside it | Before Flowline relies on it |
+| `jailer`, and a shared read-only disk for each image | Step 6 |
 
 **To decide**
 
-- **The Linux machine** for Firecracker work.
+- **The Linux machine** Sandjac runs on for real work. Firecracker needs one with KVM.

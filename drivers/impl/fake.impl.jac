@@ -156,3 +156,7 @@ impl Fake.list_names -> list[str] {
         return [];
     }
 }
+
+impl Fake.run(name: str, c: Command, out: Queue[tuple[str, bytes]]) -> Ran {
+    return Ran(why="the fake driver runs no commands");
+}
